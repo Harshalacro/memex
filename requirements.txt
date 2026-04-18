@@ -1,0 +1,7 @@
+chromadb
+sentence-transformers
+pypdf
+watchdog
+requests
+rank_bm25
+networkx

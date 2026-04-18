@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Memex: Personal Context Search</title>
+    <link rel="stylesheet" href="styles.css">
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600&display=swap" rel="stylesheet">
+</head>
+
+<body>
+    <div class="app-container">
+        <!-- Sidebar layout -->
+        <div class="sidebar">
+            <div class="logo">
+                <h2>Memex</h2>
+                <div class="pulse-indicator"></div>
+            </div>
+            <div class="status-panel">
+                <h3>System Status</h3>
+                <div class="status-item">
+                    <span>Background Indexer</span>
+                    <span class="status healthy">Active</span>
+                </div>
+                <div class="status-item">
+                    <span>Local Vector DB</span>
+                    <span class="status healthy">Running</span>
+                </div>
+                <div class="status-item">
+                    <span>Ollama LLM Instance</span>
+                    <span class="status healthy" id="llm-status">Ready</span>
+                </div>
+            </div>
+            <div class="folder-panel">
+                <h3>Watched Folder</h3>
+                <code id="folder-path">...</code>
+                <p>Drop PDFs here to auto-ingest.</p>
+            </div>
+            <div class="docs-panel">
+                <h3>Indexed Documents</h3>
+                <div class="docs-list" id="docs-list">
+                    <div class="doc-item empty-state">No documents indexed yet.</div>
+                </div>
+                <button class="upload-btn" onclick="uploadPDF()">+ Search / Upload PDF</button>
+            </div>
+        </div>
+
+        <!-- Main Content Area -->
+        <div class="main-content">
+            <div class="header">
+                <h1>Semantically Search Your Context</h1>
+                <p class="subtitle">Ask about concepts, ideas, and forgotten notes. Executed entirely offline.</p>
+            </div>
+
+            <div class="chat-container" id="chat">
+                <div class="message system-msg">
+                    <div class="bubble">I'm ready. What concepts are you looking for?</div>
+                </div>
+            </div>
+
+            <div class="input-area">
+                <button id="mic-btn" class="icon-btn" title="Speak to Memex">🎤</button>
+                <input type="text" id="query-input"
+                    placeholder="e.g., What was that article I read last week about React hooks?" autocomplete="off">
+                <button id="send-btn">Ask Memex</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Interface Script connecting Python and JS -->
+    <script>
+        // Wait for pywebview reference to be available
+        window.addEventListener('pywebviewready', function () {
+            refreshSystemInfo();
+        });
+
+        function refreshSystemInfo() {
+            pywebview.api.get_system_info().then(info => {
+                document.getElementById('folder-path').innerText = info.watched_folder;
+
+                const docsUI = document.getElementById('docs-list');
+                if (info.indexed_files && info.indexed_files.length > 0) {
+                    docsUI.innerHTML = '';
+                    info.indexed_files.forEach(file => {
+                        const div = document.createElement('div');
+                        div.className = "doc-item";
+                        // svg icon with flex-shrink to prevent squishing
+                        div.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0;"><path d="M14 2H6a2 2 0 0 0-2 2v16c0 1.1.9 2 2 2h12a2 2 0 0 0 2-2V8l-6-6z"/><path d="M14 3v5h5M16 13H8M16 17H8M10 9H8"/></svg> <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${file}">${file}</span>`;
+                        docsUI.appendChild(div);
+                    });
+                } else {
+                    docsUI.innerHTML = '<div class="doc-item empty-state">Scanning system for PDFs...</div>';
+                }
+            });
+        }
+
+        // Auto-refresh periodically to show background scanning progress
+        setInterval(refreshSystemInfo, 5000);
+
+        async function uploadPDF() {
+            const result = await pywebview.api.select_pdf();
+            if (result && result.status === 'success') {
+                refreshSystemInfo();
+                appendMessage('system', `Successfully processed: **${result.file}**. You can now ask questions about it.`);
+            }
+        }
+
+        const chat = document.getElementById('chat');
+        const input = document.getElementById('query-input');
+        const btn = document.getElementById('send-btn');
+
+        // Mini markdown renderer: bold, italic, inline code, paragraphs
+        // Robust markdown renderer: headers, lists, blockquotes, code blocks, bold, italic
+        function renderMarkdown(text) {
+            // Escape HTML first (except we'll handle some tags manually)
+            let html = text
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+
+            // 1. Fenced Code Blocks: ```code```
+            html = html.replace(/```([\s\S]+?)```/g, '<pre><code>$1</code></pre>');
+
+            // 2. Headers: ### Header
+            html = html.replace(/^### (.*$)/gim, '<h3>$1</h3>');
+            html = html.replace(/^## (.*$)/gim, '<h2>$1</h2>');
+            html = html.replace(/^# (.*$)/gim, '<h1>$1</h1>');
+
+            // 3. Blockquotes: > quote
+            html = html.replace(/^\> (.*$)/gim, '<blockquote>$1</blockquote>');
+
+            // 4. Unordered Lists: - item or * item
+            // This is a bit tricky with regex, we'll handle simple single-level lists
+            html = html.replace(/^\s*[-*]\s+(.*$)/gim, '<ul><li>$1</li></ul>');
+            // Clean up: join adjacent <ul><li> tags
+            html = html.replace(/<\/ul>\s*<ul>/g, '');
+
+            // 5. Ordered Lists: 1. item
+            html = html.replace(/^\s*\d+\.\s+(.*$)/gim, '<ol><li>$1</li></ol>');
+            // Clean up: join adjacent <ol><li> tags
+            html = html.replace(/<\/ol>\s*<ol>/g, '');
+
+            // 6. Inline: bold **text** or __text__
+            html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+            html = html.replace(/__(.+?)__/g, '<strong>$1</strong>');
+            // Italic *text* or _text_
+            html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+            html = html.replace(/_([^_]+)_/g, '<em>$1</em>');
+            // Inline code `code`
+            html = html.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+
+            // 7. Horizontal Rule: ---
+            html = html.replace(/^\s*---\s*$/gim, '<hr/>');
+
+            // 8. Paragraphs: Anything not inside a block tag gets wrapped in <p>
+            // We split by double newlines and wrap if not already a block element
+            const blocks = html.split(/\n{2,}/);
+            html = blocks.map(block => {
+                const trimmed = block.trim();
+                if (!trimmed) return '';
+                // If it starts with a block tag, don't wrap in <p>
+                if (/^<(h[1-3]|blockquote|ul|ol|pre|hr)/i.test(trimmed)) {
+                    return trimmed;
+                }
+                // Replace single newlines with <br/> for internal line breaks
+                return `<p>${trimmed.replace(/\n/g, '<br/>')}</p>`;
+            }).filter(Boolean).join('');
+
+            return html || '<p>' + text + '</p>';
+        }
+
+        function appendMessage(role, text, rawText = null, citations = []) {
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `message ${role}-msg`;
+
+            const bubble = document.createElement('div');
+            bubble.className = "bubble";
+
+            // Render answer text with markdown
+            const answerDiv = document.createElement('div');
+            answerDiv.className = 'answer-text';
+            answerDiv.innerHTML = renderMarkdown(String(text));
+            bubble.appendChild(answerDiv);
+
+            // Render citations as pill cards (system messages only)
+            if (role === 'system' && citations && citations.length > 0) {
+                const citSection = document.createElement('div');
+                citSection.className = 'citations-section';
+
+                const citLabel = document.createElement('div');
+                citLabel.className = 'citations-label';
+                citLabel.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16c0 1.1.9 2 2 2h12a2 2 0 0 0 2-2V8l-6-6z"/><path d="M14 3v5h5"/></svg> Sources`;
+                citSection.appendChild(citLabel);
+
+                const citPills = document.createElement('div');
+                citPills.className = 'citations-pills';
+                citations.forEach(c => {
+                    const pill = document.createElement('div');
+                    pill.className = 'citation-pill';
+
+                    // Handle both plain strings (fallback) and objects (normal)
+                    let source = '', page = '', date = '', hour = null;
+                    if (typeof c === 'object') {
+                        source = c.source || '';
+                        page = c.page || '';
+                        date = c.date || '';
+                        hour = c.hour;
+                    } else {
+                        source = c;
+                    }
+
+                    // Format datetime badge: "18 Apr · 7pm"
+                    let timeBadge = '';
+                    if (date) {
+                        // date is YYYY-MM-DD
+                        const [y, mo, d] = date.split('-');
+                        const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+                        const monthName = months[parseInt(mo, 10) - 1] || mo;
+                        let timeStr = '';
+                        if (hour !== null && hour !== undefined) {
+                            const h = parseInt(hour, 10);
+                            const ampm = h >= 12 ? 'pm' : 'am';
+                            const h12 = h % 12 || 12;
+                            timeStr = ` · ${h12}${ampm}`;
+                        }
+                        timeBadge = `${parseInt(d,10)} ${monthName}${timeStr}`;
+                    }
+
+                    pill.innerHTML = `
+                        <svg class="cit-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                            <path d="M14 2H6a2 2 0 0 0-2 2v16c0 1.1.9 2 2 2h12a2 2 0 0 0 2-2V8l-6-6z"/>
+                            <path d="M14 3v5h5M16 13H8M16 17H8"/>
+                        </svg>
+                        <span class="cit-name" title="${source}">${source}</span>
+                        ${page ? `<span class="cit-page">p.${page}</span>` : ''}
+                        ${timeBadge ? `<span class="cit-time">${timeBadge}</span>` : ''}
+                    `;
+                    citPills.appendChild(pill);
+                });
+                citSection.appendChild(citPills);
+                bubble.appendChild(citSection);
+            }
+
+            // TTS button
+            if (role === 'system' && rawText && 'speechSynthesis' in window) {
+                const ttsBtn = document.createElement('button');
+                ttsBtn.className = 'tts-btn';
+                ttsBtn.innerHTML = '🔊';
+                ttsBtn.title = 'Hear response';
+                ttsBtn.onclick = function () {
+                    if (window.speechSynthesis.speaking) {
+                        window.speechSynthesis.cancel();
+                        if (ttsBtn.dataset.playing === "true") {
+                            ttsBtn.dataset.playing = "false";
+                            ttsBtn.classList.remove('playing');
+                            return;
+                        }
+                    }
+                    document.querySelectorAll('.tts-btn').forEach(b => {
+                        b.classList.remove('playing');
+                        b.dataset.playing = "false";
+                    });
+                    ttsBtn.classList.add('playing');
+                    ttsBtn.dataset.playing = "true";
+                    const utterance = new SpeechSynthesisUtterance(rawText);
+                    utterance.onend = function () {
+                        ttsBtn.classList.remove('playing');
+                        ttsBtn.dataset.playing = "false";
+                    };
+                    window.speechSynthesis.speak(utterance);
+                }
+                answerDiv.insertBefore(ttsBtn, answerDiv.firstChild);
+            }
+
+            msgDiv.appendChild(bubble);
+            chat.appendChild(msgDiv);
+            chat.scrollTop = chat.scrollHeight;
+        }
+
+        async function submitQuery() {
+            const q = input.value.trim();
+            if (!q) return;
+
+            input.value = '';
+            appendMessage('user', q);
+
+            // Stop TTS if user sends a new query
+            if ('speechSynthesis' in window) {
+                window.speechSynthesis.cancel();
+                document.querySelectorAll('.tts-btn').forEach(b => b.classList.remove('playing'));
+            }
+
+            // Typign indicator
+            const typeDiv = document.createElement('div');
+            typeDiv.className = `message system-msg`;
+            typeDiv.id = 'typing';
+            typeDiv.innerHTML = `<div class="bubble typing">Memex is synthesizing local knowledge...</div>`;
+            chat.appendChild(typeDiv);
+            chat.scrollTop = chat.scrollHeight;
+
+            try {
+                // Safety UI timer for long generations
+                const slowTimer = setTimeout(() => {
+                    const typing = document.getElementById('typing');
+                    if (typing) {
+                        typing.innerHTML = `<div class="bubble typing">Local LLM is crunching a large context... this can take a moment on CPU.</div>`;
+                    }
+                }, 25000);
+
+                // Call Python RAG Pipeline
+                const result = await pywebview.api.query_rag(q);
+                clearTimeout(slowTimer);
+                
+                const typingNode = document.getElementById('typing');
+                if (typingNode) chat.removeChild(typingNode);
+
+                if (result && typeof result === 'object' && result.answer) {
+                    appendMessage('system', result.answer, result.answer, result.citations || []);
+                } else if (result && typeof result === 'string') {
+                    appendMessage('system', result, result, []);
+                } else {
+                    appendMessage('system', 'Sorry, I received an unexpected response format.', '', []);
+                }
+            } catch (err) {
+                const typingNode = document.getElementById('typing');
+                if (typingNode) chat.removeChild(typingNode);
+                appendMessage('system', 'Unable to reach the RAG backend. Please ensure Ollama is running.', '', []);
+            }
+        }
+
+        btn.addEventListener('click', submitQuery);
+        input.addEventListener('keypress', function (e) {
+            if (e.key === 'Enter') submitQuery();
+        });
+
+        // Speech to text integration
+        const micBtn = document.getElementById('mic-btn');
+        let recognition = null;
+
+        if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
+            const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
+            recognition = new SpeechRecognitionAPI();
+            recognition.continuous = false;
+            recognition.interimResults = false;
+
+            recognition.onresult = function (event) {
+                const transcript = event.results[0][0].transcript;
+                input.value = transcript;
+                micBtn.classList.remove('recording');
+                // Auto submit when done speaking
+                setTimeout(() => submitQuery(), 300);
+            };
+
+            recognition.onerror = function (event) {
+                console.error("Speech recognition error:", event.error);
+                micBtn.classList.remove('recording');
+            };
+
+            recognition.onend = function () {
+                micBtn.classList.remove('recording');
+            };
+        } else {
+            micBtn.style.display = 'none';
+        }
+
+        micBtn.addEventListener('click', () => {
+            if (!recognition) return;
+            if (micBtn.classList.contains('recording')) {
+                recognition.stop();
+            } else {
+                recognition.start();
+                micBtn.classList.add('recording');
+            }
+        });
+    </script>
+</body>
+
+</html>

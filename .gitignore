@@ -1,0 +1,50 @@
+# Virtual Environment
+venv/
+ENV/
+env/
+
+# Databases & Storage
+chroma_db/
+file_tracking.db
+*.db
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Distribution / Build
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyInstaller
+#  Often these are used to build your project to an executable.
+*.manifest
+*.spec
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Project Specific
+dummy_pdfs/
+.gemini/
+.history/
